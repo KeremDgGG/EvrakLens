@@ -338,39 +338,13 @@ object PdfAndTiffExporter {
     }
 
     fun applyDocumentFilter(source: Bitmap, filter: ScanFilter): Bitmap {
-        return when (filter) {
-            ScanFilter.ORIGINAL -> source.copy(Bitmap.Config.ARGB_8888, false)
-            ScanFilter.COLOR_CLEAN -> {
-                // Mavi murekkebi ve banka kasesini koruyarak golgeyi hafifce acar.
-                val contrast = 1.22f
-                val translate = (-0.5f * contrast + 0.5f) * 255f + 16f
-                val cm = ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                drawWithColorMatrix(source, cm)
-            }
-            ScanFilter.GRAYSCALE_HIGH_CONTRAST -> {
-                val sat = ColorMatrix().apply { setSaturation(0f) }
-                val contrast = 1.48f
-                val translate = (-0.5f * contrast + 0.5f) * 255f + 10f
-                val con = ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                sat.postConcat(con)
-                drawWithColorMatrix(source, sat)
-            }
-            ScanFilter.BW_TEXT -> applyAdaptiveThreshold(source)
+        val preset = when (filter) {
+            ScanFilter.ORIGINAL -> EnhancePreset.ORIGINAL
+            ScanFilter.COLOR_CLEAN -> EnhancePreset.MAGIC_COLOR
+            ScanFilter.GRAYSCALE_HIGH_CONTRAST -> EnhancePreset.GRAY_CLEAN
+            ScanFilter.BW_TEXT -> EnhancePreset.BW_ADAPTIVE
         }
+        return DocumentEnhancer.enhanceDocument(source, EnhanceParams.forPreset(preset))
     }
 
     private fun drawWithColorMatrix(source: Bitmap, matrix: ColorMatrix): Bitmap {

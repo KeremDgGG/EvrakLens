@@ -1,5 +1,10 @@
 package com.evraklens.app.ui
 
+import com.evraklens.app.export.DocumentEnhancer
+import com.evraklens.app.export.EnhancePreset
+import androidx.compose.material.icons.filled.AutoAwesome
+import kotlin.math.abs
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -95,8 +100,47 @@ private enum class ScanStep {
 
 private data class CapturedPage(
     val id: Long,
-    val original: Bitmap
+    val original: Bitmap,
+    val customFiltered: Boolean = false
 )
+
+private fun autoCropAndDeskewIfConfident(bitmap: Bitmap): Pair<Bitmap, Boolean> {
+    val detection = DocumentEnhancer.detectDocumentCorners(bitmap)
+    if (!detection.detected || detection.corners.size != 4) {
+        return bitmap to false
+    }
+    val pts = detection.corners
+    var areaSum = 0.0
+    for (i in pts.indices) {
+        val a = pts[i]
+        val b = pts[(i + 1) % pts.size]
+        areaSum += a.x.toDouble() * b.y.toDouble() - b.x.toDouble() * a.y.toDouble()
+    }
+    val area = abs(areaSum) * 0.5
+    if (area !in 0.16..0.88) {
+        return bitmap to false
+    }
+    val warped = DocumentEnhancer.warpPerspective(bitmap, pts, maxDim = 1800)
+    val angle = DocumentEnhancer.estimateDeskewAngle(warped)
+    val finalBmp = if (abs(angle) in 0.75f..8.0f) {
+        DocumentEnhancer.rotateStraightenedWithBg(warped, angle)
+    } else {
+        warped
+    }
+    if (finalBmp !== warped && warped !== bitmap) {
+        warped.recycle()
+    }
+    return finalBmp to true
+}
+
+private fun scanFilterToPreset(filter: ScanFilter): EnhancePreset {
+    return when (filter) {
+        ScanFilter.ORIGINAL -> EnhancePreset.ORIGINAL
+        ScanFilter.COLOR_CLEAN -> EnhancePreset.MAGIC_COLOR
+        ScanFilter.GRAYSCALE_HIGH_CONTRAST -> EnhancePreset.GRAY_CLEAN
+        ScanFilter.BW_TEXT -> EnhancePreset.BW_ADAPTIVE
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -126,6 +170,8 @@ fun ScanFlowScreen(
     var isImporting by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var cropTargetIndex by remember { mutableIntStateOf(-1) }
+    var useLegacySplitCrop by remember { mutableStateOf(false) }
+    var autoCropOnImport by remember { mutableStateOf(true) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var importErrorDetail by remember { mutableStateOf<String?>(null) }
 
@@ -155,7 +201,12 @@ fun ScanFlowScreen(
         val filter = selectedFilter
         val updated = withContext(Dispatchers.Default) {
             snapshot.associate { page ->
-                page.id to PdfAndTiffExporter.applyDocumentFilter(page.original, filter)
+                val bmp = if (page.customFiltered) {
+                    page.original
+                } else {
+                    PdfAndTiffExporter.applyDocumentFilter(page.original, filter)
+                }
+                page.id to bmp
             }
         }
         filteredCache = updated
@@ -181,10 +232,20 @@ fun ScanFlowScreen(
                     decoded
                 }
                 isImporting = false
-                val bmp = outcome.bitmap
-                if (bmp != null) {
+                val rawBmp = outcome.bitmap
+                if (rawBmp != null) {
+                    val (finalBmp, didAutoCrop) = if (autoCropOnImport) {
+                        withContext(Dispatchers.Default) {
+                            autoCropAndDeskewIfConfident(rawBmp)
+                        }
+                    } else {
+                        rawBmp to false
+                    }
                     val pageId = nextPageId++
-                    pages = pages + CapturedPage(pageId, bmp)
+                    pages = pages + CapturedPage(pageId, finalBmp)
+                    if (didAutoCrop) {
+                        snackbarHostState.showSnackbar("Belge köşeleri otomatik kırpıldı ve hizalandı.")
+                    }
                 } else {
                     importErrorDetail = outcome.error ?: "Fotoğraf okunamadı."
                 }
@@ -234,10 +295,20 @@ fun ScanFlowScreen(
             val loaded = outcomes.mapNotNull { it.bitmap }
             val failedReasons = outcomes.mapNotNull { it.error }
             if (loaded.isNotEmpty()) {
-                val appended = loaded.map { bmp -> CapturedPage(nextPageId++, bmp) }
+                val processed = if (autoCropOnImport) {
+                    withContext(Dispatchers.Default) {
+                        loaded.map { bmp -> autoCropAndDeskewIfConfident(bmp) }
+                    }
+                } else {
+                    loaded.map { bmp -> bmp to false }
+                }
+                val appended = processed.map { (bmp, _) -> CapturedPage(nextPageId++, bmp) }
+                val autoCroppedCount = processed.count { it.second }
                 pages = pages + appended
                 if (failedReasons.isNotEmpty()) {
                     importErrorDetail = "${loaded.size} görsel eklendi, ${failedReasons.size} görsel okunamadı.\n\n${failedReasons.first()}"
+                } else if (autoCroppedCount > 0) {
+                    snackbarHostState.showSnackbar("$autoCroppedCount görsel otomatik kırpıldı ve hizalandı.")
                 }
             } else {
                 importErrorDetail = failedReasons.firstOrNull()
@@ -281,15 +352,18 @@ fun ScanFlowScreen(
         ScanStep.CROP -> {
             val target = pages.getOrNull(cropTargetIndex)
             if (target == null) {
+                useLegacySplitCrop = false
                 step = ScanStep.PAGES
-            } else {
+            } else if (useLegacySplitCrop) {
                 PerspectiveCropScreen(
                     sourceBitmap = target.original,
                     pageLabel = pageSlotLabel(docType, cropTargetIndex),
                     allowDoublePageSplit = docType == DocumentType.MAHKEME,
                     onApply = { croppedList ->
                         if (croppedList.isNotEmpty()) {
-                            val newItems = croppedList.map { bmp -> CapturedPage(nextPageId++, bmp) }
+                            val newItems = croppedList.map { bmp ->
+                                CapturedPage(nextPageId++, bmp, customFiltered = target.customFiltered)
+                            }
                             val mutable = pages.toMutableList()
                             if (cropTargetIndex in mutable.indices) {
                                 mutable.removeAt(cropTargetIndex)
@@ -297,12 +371,48 @@ fun ScanFlowScreen(
                                 pages = mutable
                             }
                         }
+                        useLegacySplitCrop = false
                         cropTargetIndex = -1
                         step = ScanStep.PAGES
                     },
                     onCancel = {
+                        useLegacySplitCrop = false
                         cropTargetIndex = -1
                         step = ScanStep.PAGES
+                    }
+                )
+            } else {
+                val initPreset = if (target.customFiltered) {
+                    EnhancePreset.ORIGINAL
+                } else {
+                    scanFilterToPreset(selectedFilter)
+                }
+                DocumentEditorDialog(
+                    sourceBitmap = target.original,
+                    initialPreset = initPreset,
+                    onApply = { editedBmp ->
+                        val mutable = pages.toMutableList()
+                        if (cropTargetIndex in mutable.indices) {
+                            mutable[cropTargetIndex] = CapturedPage(
+                                id = nextPageId++,
+                                original = editedBmp,
+                                customFiltered = true
+                            )
+                            pages = mutable
+                        }
+                        useLegacySplitCrop = false
+                        cropTargetIndex = -1
+                        step = ScanStep.PAGES
+                    },
+                    onDismiss = {
+                        useLegacySplitCrop = false
+                        cropTargetIndex = -1
+                        step = ScanStep.PAGES
+                    },
+                    onSplitDoublePage = if (docType == DocumentType.MAHKEME) {
+                        { useLegacySplitCrop = true }
+                    } else {
+                        null
                     }
                 )
             }
@@ -331,8 +441,12 @@ fun ScanFlowScreen(
                         val saveResult = withContext(Dispatchers.IO) {
                             runCatching {
                                 val finalBitmaps = pagesSnapshot.map { p ->
-                                    filteredCache[p.id]
-                                        ?: PdfAndTiffExporter.applyDocumentFilter(p.original, filterSnapshot)
+                                    if (p.customFiltered) {
+                                        p.original
+                                    } else {
+                                        filteredCache[p.id]
+                                            ?: PdfAndTiffExporter.applyDocumentFilter(p.original, filterSnapshot)
+                                    }
                                 }
                                 val folder = dbHelper.createOrGetCreditor(cName, cIdNo)
                                 val targetDir = fileManager.creditorDir(folder.folderSlug)
@@ -518,6 +632,65 @@ fun ScanFlowScreen(
                                             onClick = { selectedFilter = filter },
                                             label = { Text(filter.label) }
                                         )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "İçe aktarırken otomatik kırp ve hizala",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(
+                                        checked = autoCropOnImport,
+                                        onCheckedChange = { autoCropOnImport = it }
+                                    )
+                                }
+                                if (pages.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val snapshot = pages.toList()
+                                            isImporting = true
+                                            scope.launch {
+                                                val batchRes = withContext(Dispatchers.Default) {
+                                                    snapshot.map { page ->
+                                                        val (bmp, cropped) = autoCropAndDeskewIfConfident(page.original)
+                                                        if (cropped) {
+                                                            CapturedPage(
+                                                                id = nextPageId++,
+                                                                original = bmp,
+                                                                customFiltered = page.customFiltered
+                                                            ) to true
+                                                        } else {
+                                                            page to false
+                                                        }
+                                                    }
+                                                }
+                                                isImporting = false
+                                                val changed = batchRes.count { it.second }
+                                                if (changed > 0) {
+                                                    pages = batchRes.map { it.first }
+                                                    snackbarHostState.showSnackbar("$changed sayfa otomatik kırpıldı ve hizalandı.")
+                                                } else {
+                                                    snackbarHostState.showSnackbar("Belirgin dış kenar bulunamadı. Kırp düğmesiyle elle ayarlayabilirsin.")
+                                                }
+                                            }
+                                        },
+                                        enabled = !isImporting && !isFiltering,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Tüm Sayfaları Oto Kırp ve Hizala")
                                     }
                                 }
                                 Row(
