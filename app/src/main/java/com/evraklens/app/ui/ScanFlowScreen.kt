@@ -121,7 +121,7 @@ fun ScanFlowScreen(
         )
     }
     var stackTwoPerPage by remember(docType) { mutableStateOf(docType != DocumentType.MAHKEME) }
-    var filteredCache by remember { mutableStateOf>(emptyMap()) }
+    var filteredCache: Map<Long, Bitmap> by remember { mutableStateOf(emptyMap()) }
     var isFiltering by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }

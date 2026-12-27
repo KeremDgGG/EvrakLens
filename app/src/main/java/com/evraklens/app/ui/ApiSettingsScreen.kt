@@ -75,7 +75,7 @@ fun ApiSettingsScreen(
 ) {
     var configs by remember(initialConfigs) { mutableStateOf(initialConfigs) }
     var testingType by remember { mutableStateOf<ApiProviderType?>(null) }
-    var testResults by remember { mutableStateOf>(emptyMap()) }
+    var testResults: Map<ApiProviderType, TestFeedback> by remember { mutableStateOf(emptyMap()) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
