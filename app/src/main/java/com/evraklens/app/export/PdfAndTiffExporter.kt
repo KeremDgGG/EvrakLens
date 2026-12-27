@@ -17,6 +17,11 @@ import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
+import android.os.Build
+import java.io.FileInputStream
+import java.io.InputStream
 import com.evraklens.app.model.ScanFilter
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -31,40 +36,223 @@ object PdfAndTiffExporter {
     private const val A4_WIDTH = 1240
     private const val A4_HEIGHT = 1754
 
+    data class DecodeResult(
+        val bitmap: Bitmap?,
+        val error: String?
+    )
+
     fun decodeOrientedBitmap(context: Context, uri: Uri, maxDim: Int = 2200): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: return null
+        return decodeOrientedBitmapWithReason(context, uri, maxDim).bitmap
+    }
 
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    fun decodeOrientedBitmapWithReason(context: Context, uri: Uri, maxDim: Int = 2200): DecodeResult {
+        val resolver = context.contentResolver
+        val mime = runCatching { resolver.getType(uri) }.getOrNull().orEmpty()
+        val errors = mutableListOf<String>()
+        val tempFile = File(context.cacheDir, "evrak_import_${System.nanoTime()}.tmp")
 
-        var sampleSize = 1
-        val largest = max(bounds.outWidth, bounds.outHeight)
-        while (largest / sampleSize > maxDim * 2) {
-            sampleSize *= 2
+        try {
+            // 1) Akisi tek seferde gecici dosyaya kopyala; birden fazla acma hatalarini onle.
+            runCatching {
+                resolver.openInputStream(uri)?.use { copyStreamToFile(it, tempFile) }
+                    ?: throw IllegalStateException("openInputStream null dondu")
+            }.onFailure { err ->
+                errors.add("Stream: ${err.javaClass.simpleName}: ${err.message}")
+            }
+
+            if (tempFile.length() <= 0L) {
+                runCatching {
+                    resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                        afd.createInputStream().use { copyStreamToFile(it, tempFile) }
+                    } ?: throw IllegalStateException("openAssetFileDescriptor null dondu")
+                }.onFailure { err ->
+                    errors.add("AFD: ${err.javaClass.simpleName}: ${err.message}")
+                }
+            }
+
+            if (tempFile.length() <= 0L) {
+                runCatching {
+                    resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        FileInputStream(pfd.fileDescriptor).use { copyStreamToFile(it, tempFile) }
+                    } ?: throw IllegalStateException("openFileDescriptor null dondu")
+                }.onFailure { err ->
+                    errors.add("PFD: ${err.javaClass.simpleName}: ${err.message}")
+                }
+            }
+
+            if (tempFile.length() <= 0L && uri.scheme == "file") {
+                val path = uri.path
+                if (!path.isNullOrBlank()) {
+                    runCatching {
+                        File(path).inputStream().use { copyStreamToFile(it, tempFile) }
+                    }.onFailure { err ->
+                        errors.add("File: ${err.javaClass.simpleName}: ${err.message}")
+                    }
+                }
+            }
+
+            val copiedBytes = tempFile.length()
+
+            // Kopyalama bos donerse ImageDecoder'i dogrudan URI uzerinde dene.
+            if (copiedBytes <= 0L) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val directRes = runCatching {
+                        val source = ImageDecoder.createSource(resolver, uri)
+                        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                            val w = info.size.width
+                            val h = info.size.height
+                            val largest = max(w, h)
+                            if (w > 0 && h > 0 && largest > maxDim && maxDim > 0) {
+                                val ratio = maxDim.toFloat() / largest.toFloat()
+                                decoder.setTargetSize(
+                                    max(1, (w * ratio).roundToInt()),
+                                    max(1, (h * ratio).roundToInt())
+                                )
+                            }
+                        }
+                    }
+                    directRes.onSuccess { decoded ->
+                        return DecodeResult(scaleDownIfNeeded(ensureArgb8888(decoded), maxDim), null)
+                    }.onFailure { err ->
+                        errors.add("DirectDecoder: ${err.javaClass.simpleName}: ${err.message}")
+                    }
+                }
+
+                val detail = buildString {
+                    append("Dosya verisi okunamadı, 0 bayt. ")
+                    append("Tür: ${mime.ifBlank { "yok" }}")
+                    append(" | Kaynak: ${uri.authority.orEmpty().ifBlank { uri.scheme.orEmpty() }}")
+                    if (errors.isNotEmpty()) {
+                        append(" | Detay: ${errors.joinToString(" ; ")}")
+                    }
+                }
+                return DecodeResult(null, detail)
+            }
+
+            // 2) Android 9+ icin ImageDecoder: EXIF yonunu otomatik uygular, HEIC/AVIF/WebP destekler.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val imgRes = runCatching {
+                    val source = ImageDecoder.createSource(tempFile)
+                    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                        val w = info.size.width
+                        val h = info.size.height
+                        val largest = max(w, h)
+                        if (w > 0 && h > 0 && largest > maxDim && maxDim > 0) {
+                            val ratio = maxDim.toFloat() / largest.toFloat()
+                            decoder.setTargetSize(
+                                max(1, (w * ratio).roundToInt()),
+                                max(1, (h * ratio).roundToInt())
+                            )
+                        }
+                    }
+                }
+                imgRes.onSuccess { decoded ->
+                    return DecodeResult(scaleDownIfNeeded(ensureArgb8888(decoded), maxDim), null)
+                }.onFailure { err ->
+                    errors.add("ImageDecoder: ${err.javaClass.simpleName}: ${err.message}")
+                }
+            }
+
+            // 3) Yedek: Yerel dosya uzerinden BitmapFactory + EXIF donusu.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+            var sampleSize = 1
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                val largest = max(bounds.outWidth, bounds.outHeight)
+                while (largest / sampleSize > maxDim * 2) {
+                    sampleSize *= 2
+                }
+            }
+
+            val raw = runCatching {
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFile(tempFile.absolutePath, opts)
+                    ?: BitmapFactory.decodeFile(
+                        tempFile.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                    )
+                    ?: if (copiedBytes <= 15L * 1024L * 1024L) {
+                        val bytes = tempFile.readBytes()
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } else {
+                        null
+                    }
+            }.onFailure { err ->
+                errors.add("BitmapFactory: ${err.javaClass.simpleName}: ${err.message}")
+            }.getOrNull()
+
+            if (raw != null) {
+                val orientation = runCatching {
+                    ExifInterface(tempFile.absolutePath).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+                val rotated = rotateByExif(raw, orientation)
+                if (rotated !== raw) raw.recycle()
+                return DecodeResult(scaleDownIfNeeded(ensureArgb8888(rotated), maxDim), null)
+            }
+
+            val header = inspectFileHeader(tempFile)
+            val detail = buildString {
+                if (header.startsWith("PDF")) {
+                    append("Seçilen dosya gerçekte PDF biçiminde. ")
+                }
+                append("Boyut: $copiedBytes bayt")
+                append(" | Tür: ${mime.ifBlank { "yok" }}")
+                append(" | Başlık: $header")
+                append(" | Bounds: ${bounds.outWidth}x${bounds.outHeight}")
+                append(" | Kaynak: ${uri.authority.orEmpty().ifBlank { uri.scheme.orEmpty() }}")
+                if (errors.isNotEmpty()) {
+                    append(" | Detay: ${errors.joinToString(" ; ")}")
+                }
+            }
+            return DecodeResult(null, detail)
+        } finally {
+            runCatching { tempFile.delete() }
         }
+    }
 
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+    private fun copyStreamToFile(input: InputStream, target: File): Long {
+        FileOutputStream(target).use { out ->
+            return input.copyTo(out, bufferSize = 16 * 1024)
         }
-        val raw = context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, decodeOpts)
-        } ?: return null
+    }
 
-        val orientation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use {
-                ExifInterface(it).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-            } ?: ExifInterface.ORIENTATION_NORMAL
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    private fun ensureArgb8888(bitmap: Bitmap): Bitmap {
+        if (bitmap.config == Bitmap.Config.ARGB_8888) return bitmap
+        val converted = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        if (converted != null && converted !== bitmap) {
+            bitmap.recycle()
+            return converted
+        }
+        return bitmap
+    }
 
-        val rotated = rotateByExif(raw, orientation)
-        if (rotated !== raw) raw.recycle()
-        return scaleDownIfNeeded(rotated, maxDim)
+    private fun inspectFileHeader(file: File): String {
+        return runCatching {
+            val buf = ByteArray(16)
+            val count = FileInputStream(file).use { it.read(buf) }
+            if (count <= 0) return "bos"
+            val hex = buf.take(min(count, 8)).joinToString(" ") { "%02X".format(it) }
+            val tag = when {
+                count >= 3 && (buf[0].toInt() and 0xFF) == 0xFF && (buf[1].toInt() and 0xFF) == 0xD8 && (buf[2].toInt() and 0xFF) == 0xFF -> "JPEG"
+                count >= 4 && (buf[0].toInt() and 0xFF) == 0x89 && buf[1].toInt() == 0x50 && buf[2].toInt() == 0x4E && buf[3].toInt() == 0x47 -> "PNG"
+                count >= 12 && String(buf, 0, 4, Charsets.US_ASCII) == "RIFF" && String(buf, 8, 4, Charsets.US_ASCII) == "WEBP" -> "WEBP"
+                count >= 4 && String(buf, 0, 4, Charsets.US_ASCII) == "%PDF" -> "PDF"
+                count >= 12 && String(buf, 4, 4, Charsets.US_ASCII) == "ftyp" -> "HEIF/AVIF"
+                else -> "Bilinmeyen"
+            }
+            "$tag [$hex]"
+        }.getOrDefault("okunamadi")
     }
 
     fun rotateBitmap90(source: Bitmap): Bitmap {

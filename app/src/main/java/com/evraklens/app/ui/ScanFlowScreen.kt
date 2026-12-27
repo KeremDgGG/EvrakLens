@@ -127,6 +127,20 @@ fun ScanFlowScreen(
     var isSaving by remember { mutableStateOf(false) }
     var cropTargetIndex by remember { mutableIntStateOf(-1) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var importErrorDetail by remember { mutableStateOf<String?>(null) }
+
+    importErrorDetail?.let { detailText ->
+        AlertDialog(
+            onDismissRequest = { importErrorDetail = null },
+            title = { Text("Görsel Okunamadı") },
+            text = { Text(detailText) },
+            confirmButton = {
+                TextButton(onClick = { importErrorDetail = null }) {
+                    Text("Tamam")
+                }
+            }
+        )
+    }
 
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -159,19 +173,20 @@ fun ScanFlowScreen(
         if (success && uriStr != null) {
             isImporting = true
             scope.launch {
-                val bmp = withContext(Dispatchers.IO) {
-                    val decoded = PdfAndTiffExporter.decodeOrientedBitmap(context, Uri.parse(uriStr), 1800)
+                val outcome = withContext(Dispatchers.IO) {
+                    val decoded = PdfAndTiffExporter.decodeOrientedBitmapWithReason(context, Uri.parse(uriStr), 1800)
                     if (tempPath != null) {
                         runCatching { File(tempPath).delete() }
                     }
                     decoded
                 }
                 isImporting = false
+                val bmp = outcome.bitmap
                 if (bmp != null) {
                     val pageId = nextPageId++
                     pages = pages + CapturedPage(pageId, bmp)
                 } else {
-                    snackbarHostState.showSnackbar("Fotoğraf okunamadı.")
+                    importErrorDetail = outcome.error ?: "Fotoğraf okunamadı."
                 }
             }
         } else if (tempPath != null) {
@@ -210,17 +225,23 @@ fun ScanFlowScreen(
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         isImporting = true
         scope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                uris.mapNotNull { uri ->
-                    PdfAndTiffExporter.decodeOrientedBitmap(context, uri, 1800)
+            val outcomes = withContext(Dispatchers.IO) {
+                uris.map { uri ->
+                    PdfAndTiffExporter.decodeOrientedBitmapWithReason(context, uri, 1800)
                 }
             }
             isImporting = false
+            val loaded = outcomes.mapNotNull { it.bitmap }
+            val failedReasons = outcomes.mapNotNull { it.error }
             if (loaded.isNotEmpty()) {
                 val appended = loaded.map { bmp -> CapturedPage(nextPageId++, bmp) }
                 pages = pages + appended
+                if (failedReasons.isNotEmpty()) {
+                    importErrorDetail = "${loaded.size} görsel eklendi, ${failedReasons.size} görsel okunamadı.\n\n${failedReasons.first()}"
+                }
             } else {
-                snackbarHostState.showSnackbar("Seçilen görseller okunamadı.")
+                importErrorDetail = failedReasons.firstOrNull()
+                    ?: "Seçilen görseller okunamadı. Bilinmeyen bir çözümleme hatası oluştu."
             }
         }
     }
