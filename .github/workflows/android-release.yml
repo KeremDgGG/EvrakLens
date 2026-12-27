@@ -1,0 +1,83 @@
+name: Build Signed Release APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Kaynak kodu al
+        uses: actions/checkout@v4
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle 8.11.1 kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Android SDK lisanslarini hazirla
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Imza dosyasi ve degiskenlerini kontrol et
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Eksik GitHub Secret var. KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS ve KEY_PASSWORD tanimlanmali."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${{ runner.temp }}/evraklens-release.jks"
+          test -s "${{ runner.temp }}/evraklens-release.jks"
+
+      - name: Imzali APK derle
+        env:
+          EVRAKLENS_KEYSTORE_PATH: ${{ runner.temp }}/evraklens-release.jks
+          EVRAKLENS_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          EVRAKLENS_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          EVRAKLENS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EVRAKLENS_VERSION_CODE: ${{ github.run_number }}
+          EVRAKLENS_VERSION_NAME: 0.1.${{ github.run_number }}
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "EvrakLens-v0.1.${{ github.run_number }}.apk"
+
+      - name: Imza dosyasini temizle
+        if: always()
+        run: rm -f "${{ runner.temp }}/evraklens-release.jks"
+
+      - name: APK artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvrakLens-v0.1.${{ github.run_number }}
+          path: EvrakLens-v0.1.${{ github.run_number }}.apk
+          if-no-files-found: error
+
+      - name: GitHub Release olustur
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: EvrakLens v0.1.${{ github.run_number }}
+          files: EvrakLens-v0.1.${{ github.run_number }}.apk
+          generate_release_notes: false
+          body: |
+            Imzali release APK ciktisi.
+            Onceki surumun uzerine dogrudan guncelleme yapilabilir.
