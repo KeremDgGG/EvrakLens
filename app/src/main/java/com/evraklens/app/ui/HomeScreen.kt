@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Payments
@@ -28,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -46,7 +48,9 @@ import com.evraklens.app.validation.TurkishIdValidator
 @Composable
 fun HomeScreen(
     stats: DashboardStats,
+    aiEnabled: Boolean,
     activeProviderCount: Int,
+    onToggleAiEnabled: (Boolean) -> Unit,
     onStartScan: (DocumentType) -> Unit,
     onOpenCreditors: () -> Unit,
     onOpenApiSettings: () -> Unit
@@ -132,13 +136,70 @@ fun HomeScreen(
                         )
                     }
                     Text(
-                        text = if (activeProviderCount > 0) {
-                            "$activeProviderCount yapay zeka bağlantısı cihazda şifreli ve hazır."
-                        } else {
-                            "Yapay zeka anahtarı girilmedi; manuel kayıt ve PDF akışı aktif."
+                        text = when {
+                            !aiEnabled -> "Yapay zekasız tarama modu aktif; tüm işlemler cihazda yapılır."
+                            activeProviderCount > 0 -> "$activeProviderCount yapay zeka bağlantısı cihazda şifreli ve hazır."
+                            else -> "Aktif yapay zeka anahtarı yok; manuel kayıt ve PDF akışı aktif."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (aiEnabled) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (aiEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Yapay Zeka ile Çözümle",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (aiEnabled) {
+                                "Kapattığında taramalar yapay zekasız ve yalnızca PDF olarak ilerler."
+                            } else {
+                                "Yapay zekasız mod açık; dış sunucuya görsel gönderilmez."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = aiEnabled,
+                        onCheckedChange = onToggleAiEnabled
                     )
                 }
             }
@@ -153,14 +214,22 @@ fun HomeScreen(
             ActionRowCard(
                 icon = Icons.Filled.Payments,
                 title = "Çek Tara",
-                subtitle = "Ön ve arka yüz tek A4 PDF, ciro ve takas özeti",
+                subtitle = if (aiEnabled) {
+                    "Ön ve arka yüz tek A4 PDF, ciro ve takas özeti"
+                } else {
+                    "Yapay zekasız kırpma, temiz PDF ve manuel kayıt"
+                },
                 onClick = { onStartScan(DocumentType.CEK) }
             )
 
             ActionRowCard(
                 icon = Icons.Filled.ReceiptLong,
                 title = "Bono Tara",
-                subtitle = "Düzenleyen, kefil, vade ve alacaklı tespiti",
+                subtitle = if (aiEnabled) {
+                    "Düzenleyen, kefil, vade ve alacaklı tespiti"
+                } else {
+                    "Yapay zekasız kırpma, temiz PDF ve manuel kayıt"
+                },
                 onClick = { onStartScan(DocumentType.BONO) }
             )
 
@@ -188,7 +257,7 @@ fun HomeScreen(
             ActionRowCard(
                 icon = Icons.Filled.Settings,
                 title = "Yapay Zeka ve API Ayarları",
-                subtitle = "Gemini, Groq ve özel sunucu bağlantılarını yönet",
+                subtitle = "Hazır model seçimi, anahtar alma rehberi ve öncelik sırası",
                 onClick = onOpenApiSettings
             )
         }

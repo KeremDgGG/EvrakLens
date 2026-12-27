@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
                 var currentScreen by remember { mutableStateOf<AppScreen>(AppScreen.Home) }
                 var scanReturnScreen by remember { mutableStateOf<AppScreen>(AppScreen.Home) }
                 var providerConfigs by remember { mutableStateOf(settingsStore.loadAll()) }
+                var aiEnabled by remember { mutableStateOf(settingsStore.isAiEnabled()) }
                 var dashboardStats by remember { mutableStateOf(DashboardStats()) }
 
                 LaunchedEffect(currentScreen) {
@@ -55,6 +56,11 @@ class MainActivity : ComponentActivity() {
                             dbHelper.getDashboardStats()
                         }
                     }
+                }
+
+                val updateAiEnabled: (Boolean) -> Unit = { enabled ->
+                    aiEnabled = enabled
+                    settingsStore.setAiEnabled(enabled)
                 }
 
                 when (val screen = currentScreen) {
@@ -67,7 +73,9 @@ class MainActivity : ComponentActivity() {
                         }
                         HomeScreen(
                             stats = dashboardStats,
+                            aiEnabled = aiEnabled,
                             activeProviderCount = activeProviderCount,
+                            onToggleAiEnabled = updateAiEnabled,
                             onStartScan = { docType ->
                                 scanReturnScreen = AppScreen.Home
                                 currentScreen = AppScreen.Scan(docType)
@@ -80,7 +88,7 @@ class MainActivity : ComponentActivity() {
                     is AppScreen.Scan -> {
                         ScanFlowScreen(
                             docType = screen.docType,
-                            providerConfigs = providerConfigs,
+                            providerConfigs = if (aiEnabled) providerConfigs else emptyList(),
                             dbHelper = dbHelper,
                             fileManager = fileManager,
                             onSaved = { creditorId, docId ->
@@ -125,6 +133,8 @@ class MainActivity : ComponentActivity() {
                         BackHandler { currentScreen = AppScreen.Home }
                         ApiSettingsScreen(
                             initialConfigs = providerConfigs,
+                            aiEnabled = aiEnabled,
+                            onToggleAiEnabled = updateAiEnabled,
                             onSave = { updated ->
                                 settingsStore.saveAll(updated)
                                 providerConfigs = updated

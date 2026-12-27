@@ -17,6 +17,14 @@ class SecureApiSettingsStore(context: Context) {
         Context.MODE_PRIVATE
     )
 
+    fun isAiEnabled(): Boolean {
+        return prefs.getBoolean(KEY_AI_ENABLED, true)
+    }
+
+    fun setAiEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AI_ENABLED, enabled).apply()
+    }
+
     fun loadAll(): List<ApiProviderConfig> {
         val orderedTypes = loadOrderedTypes()
         return orderedTypes.map { loadConfig(it) }
@@ -117,6 +125,7 @@ class SecureApiSettingsStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "evraklens_api_settings"
         private const val KEY_PROVIDER_ORDER = "provider_order"
+        private const val KEY_AI_ENABLED = "ai_enabled"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "evraklens_api_master_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
