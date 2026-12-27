@@ -27,38 +27,30 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.evraklens.app.BuildConfig
-import kotlinx.coroutines.launch
+import com.evraklens.app.model.DashboardStats
+import com.evraklens.app.model.DocumentType
+import com.evraklens.app.validation.TurkishIdValidator
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
+    stats: DashboardStats,
     activeProviderCount: Int,
+    onStartScan: (DocumentType) -> Unit,
+    onOpenCreditors: () -> Unit,
     onOpenApiSettings: () -> Unit
 ) {
-    val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-
-    fun notifyNextStage(moduleName: String) {
-        scope.launch {
-            snackbarHostState.showSnackbar("$moduleName modülü bir sonraki aşamada eklenecek.")
-        }
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -90,8 +82,7 @@ fun HomeScreen(
                     actionIconContentColor = MaterialTheme.colorScheme.onPrimary
                 )
             )
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        }
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -106,19 +97,45 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Temel altyapı hazır",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        HomeStatCell(
+                            label = "Alacaklı Klasörü",
+                            value = stats.creditorCount.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        HomeStatCell(
+                            label = "Kayıtlı Evrak",
+                            value = stats.documentCount.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        HomeStatCell(
+                            label = "İhtiyati Haciz",
+                            value = "${stats.pendingIhtiyatiCount} evrak",
+                            modifier = Modifier.weight(1f)
+                        )
+                        HomeStatCell(
+                            label = "Toplam Bakiye",
+                            value = TurkishIdValidator.formatTurkishCurrency(stats.totalRemainingKurus),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Text(
                         text = if (activeProviderCount > 0) {
-                            "$activeProviderCount yapay zeka bağlantısı cihazda şifreli olarak tanımlı."
+                            "$activeProviderCount yapay zeka bağlantısı cihazda şifreli ve hazır."
                         } else {
-                            "İmzalı güncelleme desteği aktif. Henüz aktif yapay zeka anahtarı girilmedi."
+                            "Yapay zeka anahtarı girilmedi; manuel kayıt ve PDF akışı aktif."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -137,21 +154,21 @@ fun HomeScreen(
                 icon = Icons.Filled.Payments,
                 title = "Çek Tara",
                 subtitle = "Ön ve arka yüz tek A4 PDF, ciro ve takas özeti",
-                onClick = { notifyNextStage("Çek tarama") }
+                onClick = { onStartScan(DocumentType.CEK) }
             )
 
             ActionRowCard(
                 icon = Icons.Filled.ReceiptLong,
                 title = "Bono Tara",
                 subtitle = "Düzenleyen, kefil, vade ve alacaklı tespiti",
-                onClick = { notifyNextStage("Bono tarama") }
+                onClick = { onStartScan(DocumentType.BONO) }
             )
 
             ActionRowCard(
                 icon = Icons.Filled.Gavel,
                 title = "Mahkeme ve İcra Evrakı",
                 subtitle = "Seri çekim, çift sayfa bölme ve dosya düzeni",
-                onClick = { notifyNextStage("Mahkeme evrakı tarama") }
+                onClick = { onStartScan(DocumentType.MAHKEME) }
             )
 
             Text(
@@ -164,8 +181,8 @@ fun HomeScreen(
             ActionRowCard(
                 icon = Icons.Filled.Folder,
                 title = "Alacaklı Klasörleri",
-                subtitle = "Müvekkil bazlı temiz PDF ve açıklama kartları",
-                onClick = { notifyNextStage("Alacaklı klasörleri") }
+                subtitle = "Müvekkil bazlı temiz PDF, not ve TIFF paylaşımı",
+                onClick = onOpenCreditors
             )
 
             ActionRowCard(
@@ -175,6 +192,27 @@ fun HomeScreen(
                 onClick = onOpenApiSettings
             )
         }
+    }
+}
+
+@Composable
+private fun HomeStatCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onPrimaryContainer
+        )
     }
 }
 

@@ -18,7 +18,8 @@ class SecureApiSettingsStore(context: Context) {
     )
 
     fun loadAll(): List<ApiProviderConfig> {
-        return ApiProviderType.entries.map { loadConfig(it) }
+        val orderedTypes = loadOrderedTypes()
+        return orderedTypes.map { loadConfig(it) }
     }
 
     fun loadConfig(type: ApiProviderType): ApiProviderConfig {
@@ -37,6 +38,10 @@ class SecureApiSettingsStore(context: Context) {
 
     fun saveAll(configs: List<ApiProviderConfig>) {
         val editor = prefs.edit()
+        val savedOrder = configs.map { it.type } +
+            ApiProviderType.entries.filterNot { candidate -> configs.any { it.type == candidate } }
+        editor.putString(KEY_PROVIDER_ORDER, savedOrder.joinToString(",") { it.name })
+
         configs.forEach { config ->
             val prefix = config.type.name.lowercase()
             editor.putBoolean("${prefix}_enabled", config.enabled)
@@ -45,6 +50,18 @@ class SecureApiSettingsStore(context: Context) {
             editor.putString("${prefix}_api_key_enc", encrypt(config.apiKey.trim()))
         }
         editor.apply()
+    }
+
+    private fun loadOrderedTypes(): List<ApiProviderType> {
+        val raw = prefs.getString(KEY_PROVIDER_ORDER, "").orEmpty()
+        val parsed = raw.split(",")
+            .mapNotNull { token ->
+                val cleaned = token.trim()
+                if (cleaned.isEmpty()) null else runCatching { ApiProviderType.valueOf(cleaned) }.getOrNull()
+            }
+            .distinct()
+        val missing = ApiProviderType.entries.filterNot { it in parsed }
+        return parsed + missing
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -99,6 +116,7 @@ class SecureApiSettingsStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "evraklens_api_settings"
+        private const val KEY_PROVIDER_ORDER = "provider_order"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "evraklens_api_master_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
